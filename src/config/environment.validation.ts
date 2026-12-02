@@ -23,6 +23,7 @@ export const environmentValidationSchema = Joi.object({
   PASSWORD_RESET_TTL_MINUTES: Joi.number().integer().min(5).max(1440).default(30),
   AUTH_COOKIE_SECURE: Joi.boolean().truthy('true').falsy('false').default(false),
   AUTH_COOKIE_DOMAIN: Joi.string().allow('').default(''),
+  GOOGLE_CLIENT_ID: Joi.string().allow('').default(''),
 
   APP_ID: Joi.string().valid('MOC_MARIA').default('MOC_MARIA'),
   CHAT_TENANT: Joi.string().valid('MOC_MARIA').default('MOC_MARIA'),

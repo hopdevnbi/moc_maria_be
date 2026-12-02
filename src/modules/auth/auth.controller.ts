@@ -20,12 +20,14 @@ import { CurrentUser } from './decorators/current-user.decorator';
 import { ChangePasswordDto } from './dto/change-password.dto';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
+import { GoogleLoginDto } from './dto/google-login.dto';
 import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { AccessTokenGuard } from './guards/access-token.guard';
 import { trustedReferralIp } from '../referrals/referral-attribution';
 
 const REFRESH_COOKIE = 'moc_maria_refresh';
+const GOOGLE_CHALLENGE_COOKIE = 'moc_maria_google_challenge';
 
 @ApiTags('auth')
 @Controller('auth')
@@ -64,6 +66,62 @@ export class AuthController {
     const result = await this.authService.login(dto, request.headers['user-agent']);
     this.setRefreshCookie(response, result.refreshToken);
     return result.auth;
+  }
+
+  @Post('google/challenge')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  async googleChallenge(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<{ nonce: string }> {
+    this.assertGoogleOrigin(request);
+    const result = await this.authService.googleChallenge();
+    response.cookie(GOOGLE_CHALLENGE_COOKIE, result.cookie, {
+      httpOnly: true,
+      secure: this.config.isAuthCookieSecure(),
+      sameSite: 'lax',
+      path: '/api/v1/auth/google',
+      maxAge: 600_000,
+    });
+    return { nonce: result.nonce };
+  }
+
+  @Post('google')
+  @HttpCode(HttpStatus.OK)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  async googleLogin(
+    @Body() dto: GoogleLoginDto,
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<unknown> {
+    this.assertGoogleOrigin(request);
+    const cookies = request.cookies as Record<string, unknown> | undefined;
+    const challenge = cookies?.[GOOGLE_CHALLENGE_COOKIE];
+    if (typeof challenge !== 'string')
+      throw new UnauthorizedException('Phiên Google đã hết hạn. Vui lòng thử lại.');
+    const result = await this.authService.googleLogin(
+      dto,
+      challenge,
+      request.headers['user-agent'],
+      dto.referralCode ? trustedReferralIp(request) : undefined,
+    );
+    response.clearCookie(GOOGLE_CHALLENGE_COOKIE, {
+      httpOnly: true,
+      secure: this.config.isAuthCookieSecure(),
+      sameSite: 'lax',
+      path: '/api/v1/auth/google',
+    });
+    this.setRefreshCookie(response, result.refreshToken);
+    return result.auth;
+  }
+
+  private assertGoogleOrigin(request: Request): void {
+    const origin = request.headers.origin;
+    if (!origin || !this.config.getCorsAllowedOrigins().includes(origin))
+      throw new UnauthorizedException('Request origin is not allowed.');
   }
 
   @Post('refresh')

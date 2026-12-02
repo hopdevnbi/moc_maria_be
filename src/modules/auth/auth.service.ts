@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
@@ -23,6 +24,8 @@ import type { AuthResult } from './auth.types';
 import type { ChangePasswordDto } from './dto/change-password.dto';
 import type { ForgotPasswordDto } from './dto/forgot-password.dto';
 import type { LoginDto } from './dto/login.dto';
+import type { GoogleLoginDto } from './dto/google-login.dto';
+import { verifyGoogleIdToken } from './google-id-token';
 import type { RegisterCustomerDto } from './dto/register-customer.dto';
 import type { ResetPasswordDto } from './dto/reset-password.dto';
 import { recordReferral } from '../referrals/referral-attribution';
@@ -173,6 +176,154 @@ export class AuthService {
       auth: await this.buildAuthResult(issued.userId, issued.sessionId),
       refreshToken: issued.refreshToken,
     };
+  }
+
+  async googleChallenge(): Promise<{ nonce: string; cookie: string }> {
+    if (!process.env['GOOGLE_CLIENT_ID']?.trim()) {
+      throw new ServiceUnavailableException('Google Login chưa được cấu hình.');
+    }
+    const nonce = randomBytes(32).toString('base64url');
+    const cookie = await this.jwtService.signAsync(
+      { purpose: 'google-login', nonce },
+      { expiresIn: 600 },
+    );
+    return { nonce, cookie };
+  }
+
+  async googleLogin(
+    dto: GoogleLoginDto,
+    challengeCookie: string,
+    userAgent?: string,
+    referralIp?: string,
+  ): Promise<{ auth: AuthResult & { newAccount: boolean }; refreshToken: string }> {
+    const clientId = process.env['GOOGLE_CLIENT_ID']?.trim();
+    if (!clientId) throw new ServiceUnavailableException('Google Login chưa được cấu hình.');
+    let nonce: string;
+    try {
+      const challenge = await this.jwtService.verifyAsync<{
+        purpose: string;
+        nonce: string;
+      }>(challengeCookie, { algorithms: ['HS256'] });
+      if (challenge.purpose !== 'google-login' || !/^[A-Za-z0-9_-]{43}$/.test(challenge.nonce))
+        throw new Error('Invalid challenge');
+      nonce = challenge.nonce;
+    } catch {
+      throw new UnauthorizedException('Phiên Google đã hết hạn. Vui lòng thử lại.');
+    }
+    const identity = await verifyGoogleIdToken(dto.credential, clientId, nonce);
+    const passwordHash = await this.hashPassword(randomBytes(48).toString('base64url'));
+    try {
+      const issued = await this.dataSource.transaction(async (manager) => {
+        const users = manager.getRepository(User);
+        await manager.query('DELETE FROM google_auth_used_nonces WHERE expires_at < now()');
+        const used = await manager.query<{ nonce_hash: string }[]>(
+          `INSERT INTO google_auth_used_nonces(nonce_hash,expires_at)
+           VALUES($1,now()+interval '15 minutes') ON CONFLICT DO NOTHING RETURNING nonce_hash`,
+          [this.hashToken(nonce)],
+        );
+        if (!used.length)
+          throw new UnauthorizedException('Phiên Google đã được sử dụng. Vui lòng thử lại.');
+
+        const [linked] = await manager.query<{ user_id: string }[]>(
+          'SELECT user_id FROM google_auth_identities WHERE google_sub=$1',
+          [identity.subject],
+        );
+        let user = await users.findOne({
+          where: linked ? { id: linked.user_id } : { email: identity.email },
+          lock: { mode: 'pessimistic_write' },
+        });
+        let newAccount = false;
+        if (user) {
+          const roles = await manager.getRepository(UserRole).find({
+            where: { userId: user.id },
+            relations: { role: true },
+          });
+          if (
+            !user.isActive ||
+            user.mustChangePassword ||
+            roles.length !== 1 ||
+            roles[0].role.name !== 'CUSTOMER'
+          ) {
+            throw new UnauthorizedException('Vui lòng sử dụng phương thức đăng nhập hiện tại.');
+          }
+          if (!linked) {
+            if (!dto.password) {
+              throw new ConflictException({
+                message: 'Nhập mật khẩu Mộc Maria hiện tại để liên kết Google.',
+                error: 'GOOGLE_LINK_REQUIRED',
+              });
+            }
+            if (!(await argon2.verify(user.passwordHash, dto.password))) {
+              throw new ConflictException({
+                message: 'Mật khẩu Mộc Maria chưa chính xác.',
+                error: 'GOOGLE_LINK_REQUIRED',
+              });
+            }
+          }
+        } else {
+          if (linked) throw new UnauthorizedException('Tài khoản hiện không khả dụng.');
+          if (!identity.authoritativeEmail) {
+            throw new UnauthorizedException(
+              'Vui lòng đăng ký tài khoản Mộc Maria trước bằng email này, sau đó liên kết Google bằng mật khẩu.',
+            );
+          }
+          const role = await manager.getRepository(Role).findOne({ where: { name: 'CUSTOMER' } });
+          if (!role) throw new Error('CUSTOMER role has not been seeded.');
+          user = await users.save(
+            users.create({
+              email: identity.email,
+              phone: null,
+              displayName: identity.name,
+              passwordHash,
+              isActive: true,
+              mustChangePassword: false,
+              lastLoginAt: new Date(),
+            }),
+          );
+          await manager.getRepository(Customer).save({
+            userId: user.id,
+            birthday: null,
+            avatarUrl: identity.picture,
+            contactPreferences: {},
+          });
+          await manager.getRepository(UserRole).save({ userId: user.id, roleId: role.id });
+          await recordReferral(
+            manager,
+            user.id,
+            dto.referralCode?.trim().toUpperCase(),
+            dto.referralDeviceId,
+            referralIp,
+          );
+          newAccount = true;
+        }
+        if (!linked) {
+          await manager.query(
+            'INSERT INTO google_auth_identities(google_sub,user_id) VALUES($1,$2)',
+            [identity.subject, user.id],
+          );
+        }
+        await users.update(user.id, { lastLoginAt: new Date() });
+        const session = await this.createSession(manager, user.id, userAgent);
+        await this.writeAuditWithManager(manager, {
+          event: 'AUTH_GOOGLE_LOGIN',
+          actorUserId: user.id,
+          targetUserId: user.id,
+          metadata: { newAccount, linked: !linked },
+        });
+        return { ...session, newAccount };
+      });
+      return {
+        auth: {
+          ...(await this.buildAuthResult(issued.userId, issued.sessionId)),
+          newAccount: issued.newAccount,
+        },
+        refreshToken: issued.refreshToken,
+      };
+    } catch (error) {
+      if (this.isUniqueViolation(error))
+        throw new ConflictException('Tài khoản đã được liên kết. Vui lòng thử lại.');
+      throw error;
+    }
   }
 
   async refresh(

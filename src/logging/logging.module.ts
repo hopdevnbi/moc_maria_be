@@ -27,6 +27,8 @@ import { Module } from '@nestjs/common';
             '*.password',
             'token',
             '*.token',
+            'credential',
+            '*.credential',
           ],
           censor: '[REDACTED]',
         },
