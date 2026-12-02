@@ -28,13 +28,9 @@ describe('password reset email', () => {
         randomBytes(40).toString('base64url'),
         30,
       );
-      expect(request).toHaveBeenCalledWith(
-        'http://queue.test/jobs',
-        expect.objectContaining({
-          method: 'POST',
-          body: expect.stringContaining('moc-maria-password-reset'),
-        }),
-      );
+      expect(request.mock.calls[0]?.[0]).toBe('http://queue.test/jobs');
+      expect(request.mock.calls[0]?.[1]?.method).toBe('POST');
+      expect(request.mock.calls[0]?.[1]?.body).toContain('moc-maria-password-reset');
       request.mockResolvedValue(new Response(null, { status: 503 }));
       await expect(
         enqueuePasswordReset('customer@example.test', randomBytes(40).toString('base64url'), 30),

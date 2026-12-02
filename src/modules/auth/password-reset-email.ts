@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { MOC_MARIA_EMAIL_FROM } from '../../shared/email/moc-maria-email';
 
-export function passwordResetEmail(token: string, minutes: number) {
+export function passwordResetEmail(
+  token: string,
+  minutes: number,
+): { subject: string; text: string; html: string } {
   if (!/^[A-Za-z0-9_-]{54}$/.test(token)) throw new Error('Invalid reset token format');
   const url = 'https://mocmaria.com/dat-lai-mat-khau#token=' + token;
   return {
@@ -16,7 +19,11 @@ export function passwordResetEmail(token: string, minutes: number) {
   };
 }
 
-export async function enqueuePasswordReset(email: string, token: string, minutes: number) {
+export async function enqueuePasswordReset(
+  email: string,
+  token: string,
+  minutes: number,
+): Promise<void> {
   const base = process.env['QUEUE_SERVICE_URL']?.trim();
   const key = process.env['QUEUE_API_KEY']?.trim();
   if (!base || !key) throw new Error('Password reset mail unavailable');
