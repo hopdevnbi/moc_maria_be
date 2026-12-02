@@ -136,4 +136,33 @@ describe('AdminAccessService protections', () => {
     expect(calls.some(([sql]) => String(sql).includes('UPDATE refresh_sessions'))).toBe(true);
     expect(calls.some(([sql]) => String(sql).includes('ACCESS_ROLE_CHANGED'))).toBe(true);
   });
+
+  it('assigns only SUPER_ADMIN while preserving the existing customer profile', async () => {
+    const hash = await argon2.hash('ValidPass123!', { memoryCost: 4096, timeCost: 1 });
+    const query = jest
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: targetId, has_customer: true }])
+      .mockResolvedValueOnce([{ name: 'CUSTOMER' }])
+      .mockResolvedValueOnce([{ password_hash: hash }])
+      .mockResolvedValueOnce([{ id: 'super-role', name: 'SUPER_ADMIN' }])
+      .mockResolvedValue([]);
+    const transaction = jest.fn((callback: (manager: EntityManager) => Promise<unknown>) =>
+      callback({ query } as unknown as EntityManager),
+    );
+    const service = new AdminAccessService({
+      transaction,
+      query: jest.fn().mockResolvedValue([{ id: targetId, roles: ['SUPER_ADMIN'] }]),
+    } as unknown as DataSource);
+    await service.changeRole(actor, targetId, {
+      role: 'SUPER_ADMIN',
+      reason: 'Người phụ trách vận hành hệ thống',
+      confirmation: 'CONFIRM_SUPER_ADMIN',
+      currentPassword: 'ValidPass123!',
+    });
+    const calls = query.mock.calls as Array<[string, unknown[]]>;
+    expect(calls.find(([sql]) => sql.includes('name=ANY'))?.[1]).toEqual([['SUPER_ADMIN']]);
+    expect(calls.filter(([sql]) => sql.includes('INSERT INTO user_roles'))).toHaveLength(1);
+    expect(calls.some(([sql]) => sql.includes('DELETE FROM customers'))).toBe(false);
+  });
 });

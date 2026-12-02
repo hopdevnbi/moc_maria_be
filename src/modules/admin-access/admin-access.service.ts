@@ -207,7 +207,9 @@ export class AdminAccessService {
       );
       const before = previous.map((item) => item.name);
       const after: ManagedRole[] =
-        target.has_customer && dto.role !== 'CUSTOMER' ? [dto.role, 'CUSTOMER'] : [dto.role];
+        target.has_customer && dto.role !== 'CUSTOMER' && dto.role !== 'SUPER_ADMIN'
+          ? [dto.role, 'CUSTOMER']
+          : [dto.role];
       if (before.length === after.length && before.every((role) => after.includes(role))) return;
       if (before.includes('SUPER_ADMIN') || dto.role === 'SUPER_ADMIN') {
         await this.ensureSensitiveApproval(manager, actor, dto.currentPassword, dto.confirmation);

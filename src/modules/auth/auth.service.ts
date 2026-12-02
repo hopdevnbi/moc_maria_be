@@ -241,10 +241,20 @@ export class AuthService {
           if (
             !user.isActive ||
             user.mustChangePassword ||
-            roles.length !== 1 ||
-            roles[0].role.name !== 'CUSTOMER'
+            !(
+              roles.some(({ role }) => role.name === 'SUPER_ADMIN') ||
+              (roles.length === 1 && roles[0].role.name === 'CUSTOMER')
+            )
           ) {
             throw new UnauthorizedException('Vui lòng sử dụng phương thức đăng nhập hiện tại.');
+          }
+          if (
+            roles.some(({ role }) => role.name === 'SUPER_ADMIN') &&
+            (!identity.authoritativeEmail || user.email?.toLowerCase() !== identity.email)
+          ) {
+            throw new UnauthorizedException(
+              'Vui lòng sử dụng email Google chính chủ của tài khoản quản trị.',
+            );
           }
           if (!linked) {
             if (!dto.password) {

@@ -82,6 +82,10 @@ beforeEach(() => {
 afterEach(() => delete process.env['GIFT_EVENTS_ENABLED']);
 
 describe('P08 wallet and QR ownership', () => {
+  it('allows SUPER_ADMIN to access their own customer wallet without CUSTOMER role', async () => {
+    const { service } = mockWallet();
+    expect(await service.list({ ...actor, roles: ['SUPER_ADMIN'] })).toHaveLength(1);
+  });
   it('blocks disabled feature and every inactive / non-customer account before DB', async () => {
     const { service, queries } = mockWallet();
     await expect(service.list({ ...actor, roles: ['ADMIN'] })).rejects.toBeInstanceOf(

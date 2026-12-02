@@ -56,7 +56,9 @@ export class KtvChatPushService {
   private ensureChatUser(actor: AuthUserContext): void {
     if (
       !actor.isActive ||
-      !actor.roles.some((role) => ['CUSTOMER', 'THERAPIST', 'DOCTOR_CONSULTANT'].includes(role))
+      !actor.roles.some((role) =>
+        ['CUSTOMER', 'SUPER_ADMIN', 'THERAPIST', 'DOCTOR_CONSULTANT'].includes(role),
+      )
     )
       throw new ForbiddenException('Chỉ khách hàng và KTV mới có thể bật thông báo chat.');
   }

@@ -102,7 +102,7 @@ const customerFrom = `FROM users u
   ) ap ON TRUE
   WHERE (c.id IS NOT NULL OR EXISTS (
     SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id
-    WHERE ur.user_id=u.id AND r.name='CUSTOMER'
+    WHERE ur.user_id=u.id AND r.name IN ('CUSTOMER','SUPER_ADMIN')
   ))`;
 
 const customerFields = `u.id, u.display_name AS "displayName", u.email, u.phone,
@@ -234,7 +234,7 @@ export class CustomerManagementService {
       `SELECT u.id FROM users u WHERE u.id=$1::uuid
        AND (EXISTS (SELECT 1 FROM customers c WHERE c.user_id=u.id)
          OR EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id
-           WHERE ur.user_id=u.id AND r.name='CUSTOMER')) FOR UPDATE`,
+           WHERE ur.user_id=u.id AND r.name IN ('CUSTOMER','SUPER_ADMIN'))) FOR UPDATE`,
       [id],
     );
     if (!row) throw new NotFoundException('Không tìm thấy khách hàng.');

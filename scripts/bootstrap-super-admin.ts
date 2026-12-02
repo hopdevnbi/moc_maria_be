@@ -61,6 +61,8 @@ async function main(): Promise<void> {
         { userId: user.id, roleId: role.id },
         { conflictPaths: ['userId', 'roleId'] },
       );
+      const customerRole = await roles.findOne({ where: { name: 'CUSTOMER' } });
+      if (customerRole) await userRoles.delete({ userId: user.id, roleId: customerRole.id });
 
       const staff = await staffProfiles.findOne({ where: { userId: user.id } });
       if (!staff) {

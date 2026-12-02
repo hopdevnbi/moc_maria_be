@@ -78,7 +78,7 @@ export class GiftWalletService {
   ) {}
   private requireCustomer(actor: AuthUserContext): void {
     if (!actor.isActive) throw new ForbiddenException('USER_INACTIVE');
-    if (!actor.roles.includes('CUSTOMER'))
+    if (!actor.roles.some((role) => role === 'CUSTOMER' || role === 'SUPER_ADMIN'))
       throw new ForbiddenException('CUSTOMER_ACCOUNT_REQUIRED');
   }
   private view(row: RewardRow, now = new Date()): WalletReward {
