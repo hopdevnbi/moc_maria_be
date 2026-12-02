@@ -2,7 +2,7 @@ name: Publish Backend Container
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - '.github/workflows/image.yml'
       - 'Dockerfile'
