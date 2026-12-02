@@ -30,6 +30,7 @@ import {
   AdminReplyInquiryDto,
   AdminArchiveInquiryDto,
   AdminCreateInquiryDto,
+  PersonalInquiryHistoryQueryDto,
 } from './experience.dto';
 
 @Controller('provider-presentation')
@@ -92,6 +93,14 @@ export class CustomerExperienceController {
     @CurrentUser() actor: AuthUserContext,
   ): ReturnType<CustomerExperienceService['inquiries']> {
     return this.service.inquiries(actor);
+  }
+  @Get('appointment-inquiries/history')
+  @Header('Cache-Control', 'private, no-store')
+  history(
+    @CurrentUser() actor: AuthUserContext,
+    @Query() query: PersonalInquiryHistoryQueryDto,
+  ): ReturnType<CustomerExperienceService['inquiryHistory']> {
+    return this.service.inquiryHistory(actor, query.cursor);
   }
   @Post('appointment-inquiries') @Header('Cache-Control', 'private, no-store') create(
     @CurrentUser() actor: AuthUserContext,

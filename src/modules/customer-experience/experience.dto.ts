@@ -39,6 +39,13 @@ export class ReplyInquiryDto {
   @IsOptional() @IsString() @Length(10, 500) reason?: string;
 }
 
+export class PersonalInquiryHistoryQueryDto {
+  @IsOptional()
+  @IsString()
+  @Length(1, 400)
+  cursor?: string;
+}
+
 export class AdminInquiryQueryDto {
   @IsOptional()
   @IsIn([

@@ -416,6 +416,55 @@ export class CustomerExperienceService {
     );
     return rows.map((r) => this.visibleInquiry(r.value));
   }
+
+  async inquiryHistory(
+    actor: AuthUserContext,
+    cursor?: string,
+  ): Promise<{
+    items: Array<Omit<Inquiry, 'signature' | 'providerUserId'>>;
+    nextCursor: string | null;
+  }> {
+    const size = 5;
+    let boundary: [string, string] | undefined;
+    if (cursor !== undefined) {
+      try {
+        const decoded: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+        if (
+          !/^[A-Za-z0-9_-]+$/.test(cursor) ||
+          !Array.isArray(decoded) ||
+          decoded.length !== 2 ||
+          typeof decoded[0] !== 'string' ||
+          typeof decoded[1] !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(decoded[0]) ||
+          !/^mocmaria\.inquiry\.[a-f0-9]{64}$/.test(decoded[1]) ||
+          new Date(decoded[0]).toISOString() !== decoded[0]
+        )
+          throw new Error('Invalid cursor');
+        boundary = [decoded[0], decoded[1]];
+      } catch {
+        throw new BadRequestException('Mốc lịch sử không hợp lệ. Vui lòng tải lại.');
+      }
+    }
+    // All inquiry creation paths use immutable UTC ISO timestamps.
+    // Read one extra row to detect a next page, without COUNT or OFFSET.
+    const rows = await this.db.query<{ key: string; value: Inquiry }[]>(
+      `SELECT key,value FROM app_metadata
+       WHERE key LIKE 'mocmaria.inquiry.%' AND value->>'customerId'=$1
+       AND value->>'createdAt' IS NOT NULL
+       ${boundary ? "AND (value->>'createdAt',key) < ($2::text,$3::text)" : ''}
+       ORDER BY value->>'createdAt' DESC,key DESC LIMIT 6`,
+      boundary ? [actor.id, ...boundary] : [actor.id],
+    );
+    const page = rows.slice(0, size);
+    const last = page.at(-1);
+    return {
+      items: page.map((r) => this.visibleInquiry(r.value)),
+      nextCursor:
+        rows.length > size && last
+          ? Buffer.from(JSON.stringify([last.value.createdAt, last.key])).toString('base64url')
+          : null,
+    };
+  }
   async replyInquiry(
     actor: AuthUserContext,
     id: string,
