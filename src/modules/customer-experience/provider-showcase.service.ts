@@ -15,6 +15,8 @@ import type { AuthUserContext } from '../identity/identity.types';
 import { ProviderDisplayService } from '../provider-display/provider-display.service';
 import {
   SHOWCASE_MEDIA_CONSENT,
+  SHOWCASE_CERTIFICATE_CONSENT,
+  type ShowcaseCertificateDto,
   type ShowcaseHoursDto,
   type ShowcaseMediaDto,
   type UpdateShowcaseDto,
@@ -27,6 +29,7 @@ export interface KtvShowcase {
   scheduleNote: string;
   weeklyHours: ShowcaseHoursDto[];
   media: ShowcaseMediaDto[];
+  certificates?: ShowcaseCertificateDto[];
   updatedAt: string | null;
 }
 
@@ -43,6 +46,7 @@ const initialShowcase = (): KtvShowcase => ({
   scheduleNote: '',
   weeklyHours: [],
   media: [],
+  certificates: [],
   updatedAt: null,
 });
 
@@ -84,7 +88,7 @@ export class ProviderShowcaseService {
       'SELECT value FROM app_metadata WHERE key=$1',
       [metadataKey(id)],
     );
-    return row?.value ?? initialShowcase();
+    return { ...initialShowcase(), ...row?.value };
   }
 
   async publicDetail(id: string): Promise<KtvShowcase> {
@@ -172,6 +176,30 @@ export class ProviderShowcaseService {
     });
   }
 
+  private verifyCertificates(
+    id: string,
+    items: ShowcaseCertificateDto[],
+  ): ShowcaseCertificateDto[] {
+    if (!items.length) return [];
+    if (items.length > 8 || new Set(items.map((item) => item.id)).size !== items.length)
+      throw new BadRequestException('Tối đa 8 bằng cấp, không được lặp lại.');
+    const cdn = this.storageSettings().cdn;
+    return items.map((item) => {
+      if (
+        item.url !== `${cdn}/moc-maria/provider-showcase/${id}/certificates/${item.id}.webp` ||
+        !item.title.trim()
+      )
+        throw new BadRequestException('Bằng cấp phải có tiêu đề và ảnh CDN của đúng hồ sơ.');
+      return {
+        id: item.id,
+        url: item.url,
+        title: item.title.trim(),
+        issuer: (item.issuer ?? '').trim(),
+        detail: (item.detail ?? '').trim(),
+      };
+    });
+  }
+
   async update(actor: AuthUserContext, id: string, dto: UpdateShowcaseDto): Promise<KtvShowcase> {
     const targetUserId = await this.ownerOrAdmin(actor, id);
     const weeklyHours = this.validateHours(dto.weeklyHours);
@@ -191,6 +219,10 @@ export class ProviderShowcaseService {
         scheduleNote: dto.scheduleNote.trim(),
         weeklyHours,
         media,
+        certificates:
+          dto.certificates === undefined || dto.certificates === null
+            ? (old.certificates ?? [])
+            : this.verifyCertificates(id, dto.certificates),
         updatedAt: new Date().toISOString(),
       };
       await manager.query(
@@ -208,6 +240,7 @@ export class ProviderShowcaseService {
           imageCount: media.filter((item) => item.kind === 'IMAGE').length,
           videoCount: media.filter((item) => item.kind === 'VIDEO').length,
           weeklyHourCount: weeklyHours.length,
+          certificateCount: saved.certificates?.length ?? 0,
         },
       });
       return saved;
@@ -221,12 +254,14 @@ export class ProviderShowcaseService {
     consentVersion: string | undefined,
   ): Promise<ShowcaseMediaDto> {
     const targetUserId = await this.ownerOrAdmin(actor, id);
-    if (consentVersion !== SHOWCASE_MEDIA_CONSENT) {
+    const isCertificate = consentVersion === SHOWCASE_CERTIFICATE_CONSENT;
+    if (consentVersion !== SHOWCASE_MEDIA_CONSENT && !isCertificate) {
       throw new BadRequestException('Cần xác nhận quyền sử dụng và công khai ảnh/video.');
     }
     if (!file?.buffer || !file.size) throw new BadRequestException('Vui lòng chọn một tệp.');
     const isImage = ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype);
     const isVideo = file.mimetype === 'video/mp4';
+    if (isCertificate && !isImage) throw new BadRequestException('Bằng cấp chỉ nhận ảnh.');
     if (!isImage && !isVideo) {
       throw new BadRequestException('Chỉ chấp nhận JPG, PNG, WebP hoặc video MP4.');
     }
@@ -248,8 +283,13 @@ export class ProviderShowcaseService {
           throw new Error('invalid image');
         body = await image
           .rotate()
-          .resize({ width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true })
-          .webp({ quality: 82, effort: 4 })
+          .resize({
+            width: isCertificate ? 2000 : 1600,
+            height: isCertificate ? 2000 : 1600,
+            fit: 'inside',
+            withoutEnlargement: true,
+          })
+          .webp({ quality: isCertificate ? 90 : 82, effort: 4 })
           .toBuffer();
       } catch {
         throw new BadRequestException('Ảnh không hợp lệ hoặc kích thước quá nhỏ.');
@@ -264,7 +304,7 @@ export class ProviderShowcaseService {
     const assetId = randomUUID();
     const kind = isImage ? 'IMAGE' : 'VIDEO';
     const suffix = isImage ? 'webp' : 'mp4';
-    const path = `moc-maria/provider-showcase/${id}/${assetId}.${suffix}`;
+    const path = `moc-maria/provider-showcase/${id}/${isCertificate ? 'certificates/' : ''}${assetId}.${suffix}`;
     let response: Response;
     try {
       response = await fetch(`${settings.endpoint}/${path}`, {
@@ -281,7 +321,9 @@ export class ProviderShowcaseService {
     }
     if (!response.ok) throw new BadGatewayException('CDN chưa nhận được tệp.');
     await this.db.manager.save(AuditLog, {
-      event: 'provider.showcase.media_uploaded',
+      event: isCertificate
+        ? 'provider.showcase.certificate_uploaded'
+        : 'provider.showcase.media_uploaded',
       actorUserId: actor.id,
       targetUserId,
       metadata: { providerId: id, assetId, kind, bytes: body.length },

@@ -131,4 +131,44 @@ describe('KTV public showcase editor permissions and media', () => {
       ),
     ).rejects.toThrow('xác nhận');
   });
+
+  it('preserves existing certificates for older editors and accepts explicit removal', async () => {
+    const certificate = {
+      id: outsiderId,
+      url: 'https://cdn.example.test/old.webp',
+      title: 'Diploma',
+    };
+    query.mockImplementation((sql: string) =>
+      Promise.resolve(
+        sql.includes('FROM provider_applications')
+          ? [{ id, userId: ownerId }]
+          : sql.includes('SELECT value FROM app_metadata')
+            ? [{ value: { version: 0, certificates: [certificate] } }]
+            : [],
+      ),
+    );
+    expect((await service.update(actor(ownerId, ['THERAPIST']), id, empty)).certificates).toEqual([
+      certificate,
+    ]);
+    expect(
+      (await service.update(actor(ownerId, ['THERAPIST']), id, { ...empty, certificates: [] }))
+        .certificates,
+    ).toEqual([]);
+  });
+
+  it('rejects video uploads for certificates and invalid certificate DTOs', async () => {
+    await expect(
+      service.upload(
+        actor(ownerId, ['THERAPIST']),
+        id,
+        { buffer: Buffer.from('1234'), size: 4, mimetype: 'video/mp4' },
+        'PUBLIC_REDACTED_CERTIFICATE_V1',
+      ),
+    ).rejects.toThrow('chỉ nhận ảnh');
+    const dto = plainToInstance(UpdateShowcaseDto, {
+      ...empty,
+      certificates: [{ id: 'bad', title: '', url: 'file:///bad' }],
+    });
+    expect(await validate(dto)).not.toHaveLength(0);
+  });
 });
