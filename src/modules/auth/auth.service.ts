@@ -26,6 +26,7 @@ import type { LoginDto } from './dto/login.dto';
 import type { RegisterCustomerDto } from './dto/register-customer.dto';
 import type { ResetPasswordDto } from './dto/reset-password.dto';
 import { recordReferral } from '../referrals/referral-attribution';
+import { enqueuePasswordReset } from './password-reset-email';
 
 interface SessionIssue {
   refreshToken: string;
@@ -258,21 +259,42 @@ export class AuthService {
   async forgotPassword(
     dto: ForgotPasswordDto,
   ): Promise<{ accepted: true; debugResetToken?: string }> {
-    const user = await this.identityService.findUserByIdentifier(dto.identifier);
-    if (!user?.isActive) {
+    let user: User | null;
+    try {
+      user = await this.identityService.findUserByIdentifier(dto.identifier);
+    } catch (error) {
+      if (error instanceof BadRequestException) return { accepted: true };
+      throw error;
+    }
+    const production = this.config.getNodeEnv() === 'production';
+    if (!user?.isActive || (production && !user.email)) {
       return { accepted: true };
     }
+    const userId = user.id;
+    const email = user.email;
 
     const rawToken = randomBytes(40).toString('base64url');
     const tokenHash = this.hashToken(rawToken);
     const expiresAt = new Date(Date.now() + this.config.getPasswordResetTtlMinutes() * 60 * 1000);
 
-    await this.dataSource.transaction(async (manager) => {
+    const created = await this.dataSource.transaction(async (manager) => {
+      const locked = await manager.getRepository(User).findOne({
+        where: { id: userId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!locked?.isActive || locked.email !== email) return false;
       const repository = manager.getRepository(PasswordResetToken);
-      await repository.update({ userId: user.id, usedAt: IsNull() }, { usedAt: new Date() });
+      const recent = await repository.count({
+        where: { userId, createdAt: MoreThan(new Date(Date.now() - 60_000)) },
+      });
+      const hourly = await repository.count({
+        where: { userId, createdAt: MoreThan(new Date(Date.now() - 3_600_000)) },
+      });
+      if (recent || hourly >= 5) return false;
+      await repository.update({ userId, usedAt: IsNull() }, { usedAt: new Date() });
       await repository.save(
         repository.create({
-          userId: user.id,
+          userId,
           tokenHash,
           expiresAt,
           usedAt: null,
@@ -280,13 +302,24 @@ export class AuthService {
       );
       await this.writeAuditWithManager(manager, {
         event: 'AUTH_PASSWORD_RESET_REQUESTED',
-        targetUserId: user.id,
+        targetUserId: userId,
       });
+      return true;
     });
 
-    return this.config.getNodeEnv() === 'production'
-      ? { accepted: true }
-      : { accepted: true, debugResetToken: rawToken };
+    if (!created) return { accepted: true };
+    if (!production) return { accepted: true, debugResetToken: rawToken };
+    if (email) {
+      try {
+        await enqueuePasswordReset(email, rawToken, this.config.getPasswordResetTtlMinutes());
+      } catch {
+        await this.identityService.writeAudit({
+          event: 'AUTH_PASSWORD_RESET_EMAIL_FAILED',
+          targetUserId: userId,
+        });
+      }
+    }
+    return { accepted: true };
   }
 
   async resetPassword(dto: ResetPasswordDto): Promise<void> {
