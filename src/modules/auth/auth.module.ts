@@ -6,6 +6,7 @@ import { IdentityModule } from '../identity/identity.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
 import { AccessTokenGuard } from './guards/access-token.guard';
+import { LoginEmailsService } from './login-emails.service';
 
 @Module({
   imports: [
@@ -19,7 +20,7 @@ import { AccessTokenGuard } from './guards/access-token.guard';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 30 }]),
   ],
   controllers: [AuthController],
-  providers: [AuthService, AccessTokenGuard],
+  providers: [AuthService, AccessTokenGuard, LoginEmailsService],
   exports: [AuthService, AccessTokenGuard, JwtModule, IdentityModule],
 })
 export class AuthModule {}

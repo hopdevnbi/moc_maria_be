@@ -36,9 +36,14 @@ export class IdentityService {
 
   async findUserByIdentifier(identifier: string): Promise<User | null> {
     const normalized = normalizeIdentifier(identifier);
-    return normalized.includes('@')
-      ? this.users.findOne({ where: { email: normalized } })
-      : this.users.findOne({ where: { phone: normalized } });
+    if (!normalized.includes('@')) return this.users.findOne({ where: { phone: normalized } });
+    const primary = await this.users.findOne({ where: { email: normalized } });
+    if (primary) return primary;
+    const [alias] = await this.users.query<{ user_id: string }[]>(
+      'SELECT user_id FROM account_login_emails WHERE email=$1 AND NOT is_primary AND verified_at IS NOT NULL',
+      [normalized],
+    );
+    return alias ? this.users.findOne({ where: { id: alias.user_id } }) : null;
   }
 
   async findRole(name: RoleName): Promise<Role> {

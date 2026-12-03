@@ -80,4 +80,89 @@ describe('Persistent login and global logout', () => {
       .expect(401);
     await second.post('/api/v1/auth/refresh').expect(401);
   });
+
+  it('adds an email only after password and OTP confirmation, and keeps the same identity', async () => {
+    const stamp = Date.now();
+    const email = 'primary-' + stamp + '@mocmaria.test';
+    const alias = 'alias-' + stamp + '@mocmaria.test';
+    const password = 'PersistentTest123!';
+    const client = request.agent(app.getHttpServer()).set('Origin', 'http://localhost:3001');
+    const registered = await client
+      .post('/api/v1/auth/register')
+      .send({ email, password, displayName: 'Email QA' })
+      .expect(201);
+    const bearer = 'Bearer ' + registered.body.accessToken;
+    const priorUrl = process.env['QUEUE_SERVICE_URL'];
+    const priorKey = process.env['QUEUE_API_KEY'];
+    process.env['QUEUE_SERVICE_URL'] = 'https://queue.example.test';
+    process.env['QUEUE_API_KEY'] = 'isolated-test-only';
+    let code = '';
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation((_url, init) => {
+      if (typeof init?.body !== 'string') throw new Error('Expected JSON email request');
+      const payload = JSON.parse(init.body) as {
+        data: { to: string; text: string; purpose: string };
+      };
+      expect(payload.data.to).toBe(alias);
+      expect(payload.data.purpose).toBe('moc-maria-login-email-otp');
+      code = payload.data.text.match(/\b\d{6}\b/)?.[0] ?? '';
+      return Promise.resolve(new Response(null, { status: 202 }));
+    });
+    try {
+      await client
+        .get('/api/v1/auth/login-emails')
+        .set('Authorization', bearer)
+        .expect(200)
+        .expect([{ email, primary: true, verifiedAt: null }]);
+      await client
+        .post('/api/v1/auth/login-emails/start')
+        .set('Authorization', bearer)
+        .send({ email: alias, currentPassword: 'wrong' })
+        .expect(400);
+      expect(fetchMock).not.toHaveBeenCalled();
+      await client
+        .post('/api/v1/auth/login-emails/start')
+        .set('Authorization', bearer)
+        .send({ email: alias, currentPassword: password })
+        .expect(201);
+      expect(code).toMatch(/^\d{6}$/);
+      expect(
+        await db.query('SELECT email FROM account_login_emails WHERE email=$1', [alias]),
+      ).toHaveLength(0);
+      await client
+        .post('/api/v1/auth/login-emails/confirm')
+        .set('Authorization', bearer)
+        .send({ code: code === '000000' ? '000001' : '000000' })
+        .expect(400);
+      const confirmed = await client
+        .post('/api/v1/auth/login-emails/confirm')
+        .set('Authorization', bearer)
+        .send({ code })
+        .expect(201);
+      expect(confirmed.body).toEqual([
+        expect.objectContaining({ email, primary: true }),
+        expect.objectContaining({ email: alias, primary: false, verifiedAt: expect.any(String) }),
+      ]);
+      await client
+        .post('/api/v1/auth/login-emails/confirm')
+        .set('Authorization', bearer)
+        .send({ code })
+        .expect(400);
+      const login = await client
+        .post('/api/v1/auth/login')
+        .send({ identifier: alias.toUpperCase(), password })
+        .expect(200);
+      expect(login.body.user.id).toBe(registered.body.user.id);
+      expect(login.body.user.email).toBe(email);
+      await client
+        .post('/api/v1/auth/register')
+        .send({ email: alias, password, displayName: 'Duplicate QA' })
+        .expect(409);
+    } finally {
+      fetchMock.mockRestore();
+      if (priorUrl === undefined) delete process.env['QUEUE_SERVICE_URL'];
+      else process.env['QUEUE_SERVICE_URL'] = priorUrl;
+      if (priorKey === undefined) delete process.env['QUEUE_API_KEY'];
+      else process.env['QUEUE_API_KEY'] = priorKey;
+    }
+  });
 });

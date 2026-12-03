@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Post,
@@ -26,6 +27,8 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
 import { AccessTokenGuard } from './guards/access-token.guard';
 import { trustedReferralIp } from '../referrals/referral-attribution';
 import { REFRESH_COOKIE_MAX_AGE_MS } from './session-policy';
+import { LoginEmailsService } from './login-emails.service';
+import { StartLoginEmailDto, ConfirmLoginEmailDto } from './login-emails.dto';
 
 const REFRESH_COOKIE = 'moc_maria_refresh';
 const GOOGLE_CHALLENGE_COOKIE = 'moc_maria_google_challenge';
@@ -36,6 +39,7 @@ export class AuthController {
   constructor(
     private readonly authService: AuthService,
     private readonly config: AppConfigService,
+    private readonly loginEmails: LoginEmailsService,
   ) {}
 
   @Post('register')
@@ -193,6 +197,31 @@ export class AuthController {
   @UseGuards(AccessTokenGuard)
   me(@CurrentUser() user: AuthUserContext): AuthUserContext {
     return user;
+  }
+
+  @Get('login-emails')
+  @Header('Cache-Control', 'private, no-store')
+  @UseGuards(AccessTokenGuard)
+  emails(@CurrentUser() user: AuthUserContext): ReturnType<LoginEmailsService['list']> {
+    return this.loginEmails.list(user);
+  }
+  @Post('login-emails/start')
+  @UseGuards(AccessTokenGuard, ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  startEmail(
+    @CurrentUser() user: AuthUserContext,
+    @Body() dto: StartLoginEmailDto,
+  ): ReturnType<LoginEmailsService['start']> {
+    return this.loginEmails.start(user, dto);
+  }
+  @Post('login-emails/confirm')
+  @UseGuards(AccessTokenGuard, ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  confirmEmail(
+    @CurrentUser() user: AuthUserContext,
+    @Body() dto: ConfirmLoginEmailDto,
+  ): ReturnType<LoginEmailsService['confirm']> {
+    return this.loginEmails.confirm(user, dto.code);
   }
 
   private readRefreshCookie(request: Request): string {
