@@ -30,6 +30,7 @@ import type { RegisterCustomerDto } from './dto/register-customer.dto';
 import type { ResetPasswordDto } from './dto/reset-password.dto';
 import { recordReferral } from '../referrals/referral-attribution';
 import { enqueuePasswordReset } from './password-reset-email';
+import { PERSISTENT_SESSION_EXPIRY } from './session-policy';
 
 interface SessionIssue {
   refreshToken: string;
@@ -344,6 +345,12 @@ export class AuthService {
 
     const issued = await this.dataSource.transaction(async (manager) => {
       const sessionRepository = manager.getRepository(RefreshSession);
+      // Lock the account before the session, so logout-all cannot miss a
+      // concurrently rotated replacement session.
+      const candidate = await sessionRepository.findOne({ where: { tokenHash } });
+      if (!candidate) throw new UnauthorizedException('Refresh session is invalid or expired.');
+      const user = await this.lockSessionAccount(manager, candidate.userId);
+      if (!user?.isActive) throw new UnauthorizedException('Account is unavailable.');
       const current = await sessionRepository
         .createQueryBuilder('session')
         .setLock('pessimistic_write')
@@ -352,11 +359,6 @@ export class AuthService {
 
       if (!current || current.revokedAt || current.expiresAt <= new Date()) {
         throw new UnauthorizedException('Refresh session is invalid or expired.');
-      }
-
-      const user = await manager.getRepository(User).findOne({ where: { id: current.userId } });
-      if (!user?.isActive) {
-        throw new UnauthorizedException('Account is unavailable.');
       }
 
       const next = await this.createSession(manager, current.userId, userAgent);
@@ -391,26 +393,40 @@ export class AuthService {
 
   async logout(rawRefreshToken: string | undefined): Promise<void> {
     if (!rawRefreshToken) return;
-    const session = await this.sessions.findOne({
-      where: { tokenHash: this.hashToken(rawRefreshToken) },
-    });
-    if (!session || session.revokedAt) return;
-
-    session.revokedAt = new Date();
-    await this.sessions.save(session);
-    await this.identityService.writeAudit({
-      event: 'AUTH_LOGOUT',
-      actorUserId: session.userId,
-      targetUserId: session.userId,
+    const tokenHash = this.hashToken(rawRefreshToken);
+    await this.dataSource.transaction(async (manager) => {
+      const repository = manager.getRepository(RefreshSession);
+      const candidate = await repository.findOne({ where: { tokenHash } });
+      if (!candidate) return;
+      await this.lockSessionAccount(manager, candidate.userId);
+      const session = await repository.findOne({ where: { tokenHash } });
+      // A previously revoked or expired credential must never be able to
+      // revoke a new login on another device.
+      if (!session || session.revokedAt || session.expiresAt <= new Date())
+        throw new UnauthorizedException('Session is no longer active.');
+      await this.revokeAllSessions(manager, session.userId);
     });
   }
 
   async logoutAll(userId: string): Promise<void> {
-    await this.sessions.update(
-      { userId, revokedAt: IsNull(), expiresAt: MoreThan(new Date()) },
-      { revokedAt: new Date() },
-    );
-    await this.identityService.writeAudit({
+    await this.dataSource.transaction(async (manager) => {
+      await this.lockSessionAccount(manager, userId);
+      await this.revokeAllSessions(manager, userId);
+    });
+  }
+
+  private lockSessionAccount(manager: EntityManager, userId: string): Promise<User | null> {
+    return manager.getRepository(User).findOne({
+      where: { id: userId },
+      lock: { mode: 'pessimistic_write' },
+    });
+  }
+
+  private async revokeAllSessions(manager: EntityManager, userId: string): Promise<void> {
+    await manager
+      .getRepository(RefreshSession)
+      .update({ userId, revokedAt: IsNull() }, { revokedAt: new Date() });
+    await this.writeAuditWithManager(manager, {
       event: 'AUTH_LOGOUT_ALL',
       actorUserId: userId,
       targetUserId: userId,
@@ -570,9 +586,7 @@ export class AuthService {
       repository.create({
         userId,
         tokenHash: this.hashToken(rawToken),
-        expiresAt: new Date(
-          Date.now() + this.config.getRefreshSessionTtlDays() * 24 * 60 * 60 * 1000,
-        ),
+        expiresAt: new Date(PERSISTENT_SESSION_EXPIRY),
         revokedAt: null,
         replacedBySessionId: null,
         userAgent: userAgent?.slice(0, 500) ?? null,

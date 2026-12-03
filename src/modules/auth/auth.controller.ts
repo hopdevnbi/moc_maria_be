@@ -25,6 +25,7 @@ import { RegisterCustomerDto } from './dto/register-customer.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { AccessTokenGuard } from './guards/access-token.guard';
 import { trustedReferralIp } from '../referrals/referral-attribution';
+import { REFRESH_COOKIE_MAX_AGE_MS } from './session-policy';
 
 const REFRESH_COOKIE = 'moc_maria_refresh';
 const GOOGLE_CHALLENGE_COOKIE = 'moc_maria_google_challenge';
@@ -215,7 +216,7 @@ export class AuthController {
       sameSite: 'lax',
       path: '/api/v1/auth',
       domain: this.config.getAuthCookieDomain(),
-      maxAge: this.config.getRefreshSessionTtlDays() * 24 * 60 * 60 * 1000,
+      maxAge: REFRESH_COOKIE_MAX_AGE_MS,
     });
   }
 
